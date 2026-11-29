@@ -553,7 +553,7 @@ res.reason = "Esta peça tem um tamanho só (" + u + ")." + (g[0].available ? ""
 return res;
 }
 if (type === "other") { res.size_colado = res.size_ideal = res.size_soltinho = res.picked = declared; res.reason = "Sugerimos o tamanho que você costuma usar. Confira também o Guia de medidas."; return res; }
-var loose = /oversized|wide|pantalona|baggy|mom |larg|ampl|solt/.test(productText());
+var loose = /oversized|wide ?leg|pantalona|baggy|\bmom\b|modelagem (ampla|larga|solta)|caimento (solto|amplo)|perna larga|barra larga/.test(productText());
 var scale = type === "num" ? null : LETTER_ORDER;
 function target(shift){
 if (type === "num") return String(parseInt(declared,10) + 2*shift);
