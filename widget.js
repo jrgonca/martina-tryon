@@ -347,7 +347,7 @@ var TPL = (
 '</div>' +
 // Tela do quiz (3 perguntas)
 '<div id="quizView" class="quiz-wrap">' +
-'<p class="quiz-sub">3 perguntinhas pra achar seu tamanho.</p>' +
+'<p class="quiz-sub">2 perguntinhas pra achar seu tamanho.</p>' +
 '<div class="quiz-q">' +
 '<label id="quizSizeLabel">Qual seu tamanho usual em blusas?</label>' +
 '<div class="quiz-sizes" id="quizSizes"></div>' +
@@ -494,20 +494,120 @@ renderQuizStep();
 
 // ---- Quiz de tamanho (dentro do provador) ----
 var TOPS = ["PP","P","M","G","GG","XG"];
-var BOTTOMS = ["36","38","40","42","44","46","48"];
+var BOTTOMS = ["34","36","38","40","42","44","46","48"];
 var FITS = [
-{ id: "colado", label: "Coladinho", desc: "gosto de peca marcando o corpo" },
-{ id: "ideal", label: "No jeito", desc: "caimento padrao da marca" },
-{ id: "soltinho", label: "Soltinho", desc: "peca mais folgada e confortavel" }
+{ id: "colado", label: "Coladinho", desc: "gosto de peça marcando o corpo" },
+{ id: "ideal", label: "No jeito", desc: "caimento padrão da marca" },
+{ id: "soltinho", label: "Soltinho", desc: "peça mais folgada e confortável" }
 ];
-var quizState = { size: null, fit: null, category: null, isBottom: false };
+var LETTER_ORDER = ["PP","P","M","G","GG","XG","XGG","EG","EGG"];
+var quizState = { size: null, fit: null, category: null, isBottom: false, grade: [], gradeType: "none" };
+
+function isSizeToken(v){ v = String(v||"").trim().toUpperCase(); return /^\d{2}$/.test(v) || LETTER_ORDER.indexOf(v) > -1 || /^(U|UN|UNICO|ÚNICO|TAM\.? ?UNICO|TAMANHO UNICO|TAMANHO ÚNICO)$/.test(v); }
+// Grade real da peça (tamanhos que existem + se tem estoque), lida da página da loja
+function getProductGrade(){
+var out = [], seen = {};
+try {
+var vs = (window.LS && window.LS.variants) || [];
+var idx = -1;
+for (var k = 0; k < 3 && idx < 0; k++) {
+var vals = vs.map(function(v){ return v["option" + k]; }).filter(function(x){ return x != null && x !== ""; });
+if (vals.length && vals.every(isSizeToken)) idx = k;
+}
+if (idx > -1) vs.forEach(function(v){
+var o = String(v["option" + idx]).trim().toUpperCase();
+if (!seen[o]) { seen[o] = { size: o, available: false }; out.push(seen[o]); }
+if (v.available) seen[o].available = true;
+});
+} catch(e){}
+if (!out.length) {
+var s = document.querySelector("#variation_1, select[name='variation[0]'], select[name*='tamanho' i], select[name*='size' i]");
+if (s) Array.prototype.forEach.call(s.options, function(o){
+var t = (o.text || "").trim().toUpperCase().replace(/\s*\(.*\)$/, "");
+if (t && isSizeToken(t) && !seen[t]) { seen[t] = { size: t, available: !o.disabled }; out.push(seen[t]); }
+});
+}
+var num = out.length && out.every(function(x){ return /^\d{2}$/.test(x.size); });
+var let_ = out.length && out.every(function(x){ return LETTER_ORDER.indexOf(x.size) > -1; });
+if (num) out.sort(function(a,b){ return parseInt(a.size,10) - parseInt(b.size,10); });
+else if (let_) out.sort(function(a,b){ return LETTER_ORDER.indexOf(a.size) - LETTER_ORDER.indexOf(b.size); });
+quizState.gradeType = !out.length ? "none" : out.length === 1 ? "unico" : num ? "num" : let_ ? "letter" : "other";
+return out;
+}
+function productText(){
+var d = document.querySelector(".product-description, [data-store='product-description'], .js-product-description, #product-description");
+return ((document.title || "") + " " + ((document.querySelector("h1")||{}).textContent || "") + " " + ((d && d.textContent) || "")).toLowerCase();
+}
+function modelSizeHint(){
+var m = (document.body.innerText || "").match(/modelo (?:veste|usa|está usando|esta usando)(?: o)?(?: tamanho)?\s*:?\s*([A-Za-z]{1,3}|\d{2})\b/i);
+return m ? m[1].toUpperCase() : null;
+}
+// Recomendação calculada no navegador a partir da grade real da peça
+function computeSizeRec(declared, fit){
+var g = quizState.grade, type = quizState.gradeType;
+var res = { size_colado: "-", size_ideal: "-", size_soltinho: "-", confidence: "medium", reason: "", picked: null };
+if (!g.length) { res.reason = "Não consegui ler os tamanhos desta peça. Confira o Guia de medidas."; res.confidence = "low"; return res; }
+if (type === "unico" || g.length === 1) {
+var u = g[0].size; res.size_colado = res.size_ideal = res.size_soltinho = res.picked = u; res.confidence = "high";
+res.reason = "Esta peça tem um tamanho só (" + u + ")." + (g[0].available ? "" : " No momento está esgotada — use o Avise-me.");
+return res;
+}
+if (type === "other") { res.size_colado = res.size_ideal = res.size_soltinho = res.picked = declared; res.reason = "Sugerimos o tamanho que você costuma usar. Confira também o Guia de medidas."; return res; }
+var loose = /oversized|wide|pantalona|baggy|mom |larg|ampl|solt/.test(productText());
+var scale = type === "num" ? null : LETTER_ORDER;
+function target(shift){
+if (type === "num") return String(parseInt(declared,10) + 2*shift);
+var i = scale.indexOf(declared); if (i < 0) return null;
+i = Math.max(0, Math.min(scale.length-1, i + shift)); return scale[i];
+}
+function rank(sz){ return type === "num" ? parseInt(sz,10) : LETTER_ORDER.indexOf(sz); }
+function mapToGrade(t){
+var exact = g.filter(function(x){ return x.size === t; })[0];
+if (exact) return { size: exact.size, available: exact.available, flag: null };
+var r = rank(t), min = g[0], max = g[g.length-1];
+if (r > rank(max.size)) return { size: max.size, available: max.available, flag: "acima" };
+if (r < rank(min.size)) return { size: min.size, available: min.available, flag: "abaixo" };
+var near = g.reduce(function(best, x){ return Math.abs(rank(x.size)-r) < Math.abs(rank(best.size)-r) ? x : best; }, g[0]);
+return { size: near.size, available: near.available, flag: "aprox" };
+}
+var shifts = { colado: -1, ideal: 0, soltinho: loose ? 0 : 1 };
+var maps = {};
+["colado","ideal","soltinho"].forEach(function(f){ maps[f] = mapToGrade(target(shifts[f])); });
+res.size_colado = maps.colado.size; res.size_ideal = maps.ideal.size; res.size_soltinho = maps.soltinho.size;
+var m = maps[fit] || maps.ideal;
+res.picked = m.size;
+var txt = [];
+if (fit === "colado" && m.size === declared) txt.push("Seu tamanho usual já é o mais justo disponível nesta peça.");
+else if (fit === "colado") txt.push("Para ficar mais marcado, sugerimos um tamanho abaixo do seu usual.");
+else if (fit === "soltinho" && loose) txt.push("A modelagem já é ampla, então seu tamanho usual já fica soltinho.");
+else if (fit === "soltinho") txt.push("Para ficar mais folgado, sugerimos um tamanho acima do seu usual.");
+else txt.push("Caimento padrão da marca: sugerimos seu tamanho usual.");
+var inGrade = g.some(function(x){ return x.size === declared; });
+if (m.flag === "acima" && inGrade) { txt.push("Esta peça vai até o " + m.size + ", então ele é a opção mais folgada."); res.confidence = "medium"; }
+else if (m.flag === "acima") { txt.push("O maior tamanho desta peça é " + m.size + " — pode ficar justo para você."); res.confidence = "low"; }
+else if (m.flag === "abaixo" && inGrade) { txt.push("Esta peça começa no " + m.size + ", então ele é a opção mais justa."); res.confidence = "medium"; }
+else if (m.flag === "abaixo") { txt.push("O menor tamanho desta peça é " + m.size + " — pode ficar folgado."); res.confidence = "low"; }
+else if (m.flag === "aprox") { txt.push("Esta peça não tem exatamente esse tamanho; " + m.size + " é o mais próximo."); res.confidence = "medium"; }
+else res.confidence = (fit === "ideal" || (fit === "soltinho" && loose)) ? "high" : "medium";
+if (!m.available) {
+var alt = g.filter(function(x){ return x.available; }).sort(function(a,b){ return Math.abs(rank(a.size)-rank(m.size)) - Math.abs(rank(b.size)-rank(m.size)); })[0];
+txt.push("O tamanho " + m.size + " está esgotado agora" + (alt ? " (o mais próximo disponível é " + alt.size + ")" : "") + " — use o Avise-me para saber quando voltar.");
+res.unavailable = true;
+if (res.confidence === "high") res.confidence = "medium";
+}
+var hint = modelSizeHint();
+if (hint) txt.push("Nas fotos, a modelo veste " + hint + ".");
+res.reason = txt.join(" ");
+return res;
+}
 
 function detectCategoryLocal(){
 var t = (document.title + " " + ((document.querySelector("h1")||{}).textContent || "")).toLowerCase();
 if (/vestid|dress/.test(t)) return "dresses";
-if (/cal[cç]a|short|saia|jeans/.test(t)) return "lower_body";
+if (/cal[cç]a|short|saia|jeans|bermuda/.test(t)) return "lower_body";
 return "upper_body";
 }
+
 function getUserHashLocal(){
 try {
 var v = localStorage.getItem("mts_uh");
@@ -536,12 +636,16 @@ keepalive: true
 function renderQuizStep(){
 quizState.category = detectCategoryLocal();
 quizState.isBottom = quizState.category === "lower_body";
-var sizes = quizState.isBottom ? BOTTOMS : TOPS;
-var label = quizState.isBottom ? "Qual seu tamanho usual em calças?"
-: (quizState.category === "dresses" ? "Qual seu tamanho usual em vestidos?" : "Qual seu tamanho usual em blusas?");
+quizState.grade = getProductGrade();
+var type = quizState.gradeType;
+var sizes = type === "num" ? BOTTOMS : type === "letter" ? TOPS : type === "other" ? quizState.grade.map(function(x){ return x.size; }) : (quizState.isBottom ? BOTTOMS : TOPS);
+var label = type === "num" ? (quizState.isBottom ? "Qual numeração você usa em calças?" : "Qual numeração você costuma usar?")
+: quizState.category === "dresses" ? "Qual seu tamanho usual em vestidos?"
+: quizState.isBottom ? "Qual seu tamanho usual em calças, saias e shorts?" : "Qual seu tamanho usual em blusas?";
 $('#quizSizeLabel').textContent = label;
 var p = getProfileLocal();
-quizState.size = (quizState.isBottom ? p.size_bottom : p.size_top) || null;
+var saved = (type === "num" ? (p.size_num || (/^\d{2}$/.test(p.size_bottom||"") ? p.size_bottom : null)) : (quizState.isBottom ? p.size_bottom : p.size_top)) || null;
+quizState.size = sizes.indexOf(saved) > -1 ? saved : null;
 quizState.fit = p.fit_pref || null;
 // render size buttons
 var sizesEl = $('#quizSizes');
@@ -575,45 +679,22 @@ $('#quizGo').disabled = !(quizState.size && quizState.fit);
 
 $('#quizGo').addEventListener('click', function(){
 if (!quizState.size || !quizState.fit) return;
-var btn = $('#quizGo');
-btn.disabled = true; btn.textContent = 'Calculando…';
-// salva perfil
+var num = quizState.gradeType === "num";
 saveProfileLocal({
-size_top: quizState.isBottom ? null : quizState.size,
-size_bottom: quizState.isBottom ? quizState.size : null,
-size_dress: quizState.isBottom ? null : quizState.size,
+size_top: (!num && !quizState.isBottom) ? quizState.size : (getProfileLocal().size_top || null),
+size_bottom: quizState.isBottom ? quizState.size : (getProfileLocal().size_bottom || null),
+size_dress: (!num && !quizState.isBottom) ? quizState.size : (getProfileLocal().size_dress || null),
+size_num: num ? quizState.size : (getProfileLocal().size_num || null),
 fit_pref: quizState.fit
 });
-track('quiz_submit', { size: quizState.size, fit: quizState.fit, category: quizState.category });
-
-fetch(API_URL + '/size-recommendation', {
-method: 'POST',
-headers: { 'Content-Type': 'application/json' },
-body: JSON.stringify({
-tenant: 'martina',
-product_url: location.href,
-product_name: (state.garmentInfo && state.garmentInfo.name) || '',
-category: quizState.category,
-size_declared: quizState.size,
-user_hash: getUserHashLocal()
-})
-})
-.then(function(r){ return r.json(); })
-.then(function(data){
-btn.disabled = false; btn.textContent = 'Ver minha recomendação';
-renderQuizResult(data);
-})
-.catch(function(){
-btn.disabled = false; btn.textContent = 'Ver minha recomendação';
-setStatus('Erro ao calcular. Tenta de novo.', 'err');
-});
+track('quiz_submit', { size: quizState.size, fit: quizState.fit, category: quizState.category, grade: quizState.gradeType });
+renderQuizResult(computeSizeRec(quizState.size, quizState.fit));
 });
 
 function renderQuizResult(data){
-var pick = data.size_ideal;
-if (quizState.fit === 'colado') pick = data.size_colado;
-else if (quizState.fit === 'soltinho') pick = data.size_soltinho;
+var pick = data.picked || data.size_ideal;
 quizState.picked = pick;
+quizState.pickedUnavailable = !!data.unavailable;
 
 $('#qrSize').textContent = pick;
 $('#qrConf').textContent = 'Confiança: ' + (data.confidence === 'high' ? 'alta' : data.confidence === 'medium' ? 'média' : 'baixa');
@@ -622,10 +703,10 @@ $('#qr3fits').innerHTML =
 '<div' + (quizState.fit==='colado'?' class="hi"':'') + '><div class="fl2">Coladinho</div><div class="fs2">' + data.size_colado + '</div></div>' +
 '<div' + (quizState.fit==='ideal'?' class="hi"':'') + '><div class="fl2">No jeito</div><div class="fs2">' + data.size_ideal + '</div></div>' +
 '<div' + (quizState.fit==='soltinho'?' class="hi"':'') + '><div class="fl2">Soltinho</div><div class="fs2">' + data.size_soltinho + '</div></div>';
-$('#qrBuy').textContent = 'Comprar tamanho ' + pick;
+$('#qrBuy').textContent = data.unavailable ? 'Ver tamanho ' + pick + ' (esgotado)' : 'Comprar tamanho ' + pick;
 $('#qrBuy').classList.remove('err');
 goToStep('quiz-result');
-track('quiz_result', { size_picked: pick, confidence: data.confidence });
+track('quiz_result', { size_picked: pick, confidence: data.confidence, unavailable: !!data.unavailable });
 emit('tryon_size_recommendation', { size_declared: quizState.size, fit_pref: quizState.fit, size_picked: pick });
 }
 
